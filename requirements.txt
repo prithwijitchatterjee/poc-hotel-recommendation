@@ -1,0 +1,5 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pydantic>=2.6
+requests>=2.31          # Amadeus REST calls in inventory.py
+anthropic>=0.40         # only needed when ANTHROPIC_API_KEY is set

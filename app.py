@@ -5,19 +5,26 @@ Run:
     pip install -r requirements.txt
     uvicorn app:app --reload --port 8000
 
-Your website UI calls:
-    POST http://localhost:8000/api/bundles
+UI:   http://localhost:8000/?destination=Cancun&depart_date=2026-07-10&return_date=2026-07-17&adults=2&children=2
+API:  POST http://localhost:8000/api/bundles
 """
 
 from __future__ import annotations
 import os
+from pathlib import Path
 from typing import Optional
+
+from dotenv import load_dotenv
+load_dotenv()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 import agent
+
+_INDEX_HTML = (Path(__file__).resolve().parent / "static" / "index.html").read_text(encoding="utf-8")
 
 app = FastAPI(title="Trip Bundling Agent", version="1.0.0")
 
@@ -48,6 +55,12 @@ class BundleRequest(BaseModel):
     # Sent back only when the UI showed the optional intent chip and the
     # traveler tapped one. When present, the agent trusts it and skips inference.
     intent_override: Optional[str] = Field(None, examples=["family"])
+
+
+@app.get("/")
+def ui():
+    """Serve the bundle UI. Pass trip params as query string."""
+    return HTMLResponse(_INDEX_HTML)
 
 
 @app.get("/health")

@@ -9,7 +9,7 @@ Pipeline (mirrors the architecture diagram):
                              needs_intent_confirmation so the UI can show ONE
                              optional "what's this trip for?" chip
        - user override    -> if the UI sends intent_override, trust it (no LLM)
-  3. fetch inventory        -> inventory.fetch_inventory (Amadeus | mock)     [DATA]
+  3. fetch inventory        -> inventory.fetch_inventory (MakCorps | mock)    [DATA]
   4. coarse score & rank    -> tag-overlap vs intent profile (cheap)          [DATA]
   5. LLM rerank top N       -> reorder the shortlist on fit/vibe (capped)     [AI]
   6. assemble bundles       -> 1-3 coherent bundles
@@ -102,7 +102,7 @@ def _trip_context(booking: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "destination": booking.get("destination", "your destination"),
-        "destination_code": booking.get("destination_code"),  # IATA city code for Amadeus
+        "destination_code": booking.get("destination_code"),  # IATA city code (unused by MakCorps, kept for compat)
         "depart_date": d_in,
         "return_date": d_out,
         "nights": nights,
@@ -328,8 +328,11 @@ def _log_decision(ctx: dict, intent: dict, ranked: list[dict], method: str) -> N
     """
     Append what we showed and in what order. Later, join these rows with click/
     booking outcomes to get labeled training data for a learning-to-rank model.
-    Best-effort: never let logging break a response.
+    Best-effort: never let logging break a response. Set DECISION_LOG empty to
+    disable (e.g. on serverless where /tmp is ephemeral).
     """
+    if not _DECISION_LOG:
+        return
     try:
         row = {
             "ts": dt.datetime.utcnow().isoformat() + "Z",

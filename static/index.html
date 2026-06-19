@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trip Bundles</title>
+<style>
+:root {
+  --bg: #f8fafc;
+  --card: #fff;
+  --border: #e2e8f0;
+  --text: #1e293b;
+  --text-sec: #64748b;
+  --text-muted: #94a3b8;
+  --blue: #2563eb;
+  --blue-bg: #eff6ff;
+  --green: #059669;
+  --green-bg: #ecfdf5;
+  --amber: #d97706;
+  --amber-bg: #fffbeb;
+  --radius: 12px;
+  --shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06);
+  --shadow-hover: 0 8px 24px rgba(0,0,0,.1), 0 2px 8px rgba(0,0,0,.06);
+}
+
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  padding: 24px;
+  min-height: 100vh;
+}
+
+/* ---- Loading skeleton ---- */
+.loading { text-align: center; padding: 48px 0; }
+.loading .spinner {
+  width: 40px; height: 40px;
+  border: 3px solid var(--border);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+  margin: 0 auto 16px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading p { color: var(--text-sec); font-size: 15px; }
+
+/* ---- Error ---- */
+.error-box {
+  max-width: 480px; margin: 48px auto; text-align: center;
+  padding: 32px; background: #fef2f2; border: 1px solid #fecaca;
+  border-radius: var(--radius); color: #991b1b;
+}
+.error-box h2 { font-size: 18px; margin-bottom: 8px; }
+.error-box p { font-size: 14px; color: #b91c1c; }
+
+/* ---- Trip header ---- */
+.trip-header { text-align: center; margin-bottom: 24px; }
+.trip-header h1 {
+  font-size: 24px; font-weight: 700; margin-bottom: 4px;
+}
+.trip-meta {
+  font-size: 14px; color: var(--text-sec); margin-bottom: 8px;
+}
+.intent-badge {
+  display: inline-block; font-size: 12px; font-weight: 600;
+  padding: 3px 10px; border-radius: 20px;
+  background: var(--blue-bg); color: var(--blue);
+}
+
+/* ---- Intent confirmation banner ---- */
+.intent-banner {
+  max-width: 560px; margin: 0 auto 24px; text-align: center;
+  padding: 16px 20px; background: var(--amber-bg);
+  border: 1px solid #fde68a; border-radius: var(--radius);
+}
+.intent-banner p { font-size: 14px; font-weight: 600; color: #92400e; margin-bottom: 10px; }
+.intent-chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.intent-chip {
+  font-size: 13px; padding: 6px 14px; border-radius: 20px;
+  border: 1px solid #fbbf24; background: #fff; color: #92400e;
+  cursor: pointer; transition: all .15s;
+}
+.intent-chip:hover { background: #fef3c7; border-color: var(--amber); }
+
+/* ---- Bundle grid ---- */
+.bundle-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px; max-width: 960px; margin: 0 auto;
+}
+
+/* ---- Bundle card ---- */
+.bundle-card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  display: flex; flex-direction: column;
+  transition: box-shadow .2s, transform .2s;
+  overflow: hidden;
+}
+.bundle-card:hover {
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-2px);
+}
+.bundle-card.highlight { border-color: var(--blue); border-width: 2px; }
+.bundle-card.selected {
+  border-color: var(--green); border-width: 2px;
+  box-shadow: 0 0 0 3px rgba(5,150,105,.15);
+}
+
+/* Badge */
+.bundle-badge {
+  padding: 8px 16px; font-size: 12px; font-weight: 700;
+  letter-spacing: .05em; text-transform: uppercase;
+}
+.bundle-badge.recommended { background: var(--blue-bg); color: var(--blue); }
+.bundle-badge.value       { background: var(--green-bg); color: var(--green); }
+.bundle-badge.premium     { background: var(--amber-bg); color: var(--amber); }
+
+/* Body */
+.bundle-body { padding: 16px; flex: 1; }
+
+.section { margin-bottom: 14px; }
+.section:last-child { margin-bottom: 0; }
+.section-label {
+  font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--text-muted); margin-bottom: 4px;
+}
+
+.hotel-name { font-size: 16px; font-weight: 600; line-height: 1.3; }
+.hotel-meta { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.stars { color: #f59e0b; font-size: 13px; letter-spacing: 1px; }
+.tier {
+  font-size: 11px; font-weight: 600; padding: 1px 6px;
+  border-radius: 4px; text-transform: capitalize;
+}
+.tier.premium { background: var(--amber-bg); color: var(--amber); }
+.tier.mid     { background: #f0f9ff; color: #0369a1; }
+.tier.budget  { background: var(--green-bg); color: var(--green); }
+
+.price-line {
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 13px; color: var(--text-sec); margin-top: 4px;
+}
+.price-line .amount {
+  font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums;
+}
+
+.item-name { font-size: 14px; font-weight: 500; }
+
+.activity-item {
+  display: flex; justify-content: space-between;
+  font-size: 13px; padding: 3px 0; color: var(--text-sec);
+}
+.activity-item .amount { font-weight: 600; color: var(--text); }
+
+/* Footer */
+.bundle-footer {
+  padding: 16px; border-top: 1px solid var(--border);
+  background: #fafbfc;
+}
+.total-line {
+  display: flex; justify-content: space-between; align-items: baseline;
+  margin-bottom: 10px;
+}
+.total-label { font-size: 14px; font-weight: 600; }
+.total-price { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.total-price.blue   { color: var(--blue); }
+.total-price.green  { color: var(--green); }
+.total-price.amber  { color: var(--amber); }
+
+.rationale {
+  font-size: 13px; color: var(--text-sec); font-style: italic;
+  line-height: 1.45; margin-bottom: 12px;
+}
+
+.select-btn {
+  width: 100%; padding: 10px; border: none; border-radius: 8px;
+  font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s;
+}
+.select-btn.recommended { background: var(--blue); color: #fff; }
+.select-btn.recommended:hover { background: #1d4ed8; }
+.select-btn.value       { background: var(--green); color: #fff; }
+.select-btn.value:hover { background: #047857; }
+.select-btn.premium     { background: var(--amber); color: #fff; }
+.select-btn.premium:hover { background: #b45309; }
+.select-btn:disabled { opacity: .6; cursor: default; }
+.select-btn.selected-btn { background: var(--green); }
+
+/* ---- Page footer ---- */
+.page-footer {
+  max-width: 960px; margin: 20px auto 0;
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11px; color: var(--text-muted);
+}
+.source-badge {
+  display: inline-block; padding: 2px 8px; border-radius: 4px;
+  font-weight: 600; text-transform: uppercase; font-size: 10px;
+}
+.source-badge.live { background: var(--green-bg); color: var(--green); }
+.source-badge.mock { background: #fef2f2; color: #dc2626; }
+
+/* ---- Fade in ---- */
+.fade-in { animation: fadeIn .4s ease-out; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+
+/* ---- Responsive ---- */
+@media (max-width: 768px) {
+  body { padding: 16px; }
+  .bundle-grid { grid-template-columns: 1fr; }
+  .trip-header h1 { font-size: 20px; }
+}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <!-- Loading -->
+  <div id="loading" class="loading">
+    <div class="spinner"></div>
+    <p>Finding the best bundles for your trip...</p>
+  </div>
+
+  <!-- Error -->
+  <div id="error" class="error-box" hidden>
+    <h2 id="error-title">Something went wrong</h2>
+    <p id="error-detail"></p>
+  </div>
+
+  <!-- Content -->
+  <div id="content" hidden></div>
+</div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  const LABEL_DISPLAY = {
+    recommended: 'Recommended',
+    value: 'Best Value',
+    premium: 'Premium',
+  };
+
+  const LABEL_COLOR = {
+    recommended: 'blue',
+    value: 'green',
+    premium: 'amber',
+  };
+
+  function readParams() {
+    const p = new URLSearchParams(window.location.search);
+    const dest = p.get('destination');
+    if (!dest) return null;
+    return {
+      destination: dest,
+      destination_code: p.get('destination_code') || null,
+      origin_code: p.get('origin_code') || null,
+      depart_date: p.get('depart_date') || null,
+      return_date: p.get('return_date') || null,
+      passengers: {
+        adults: parseInt(p.get('adults') || '1', 10),
+        children: parseInt(p.get('children') || '0', 10),
+      },
+      cabin_class: p.get('cabin_class') || 'economy',
+      intent_override: p.get('intent_override') || null,
+    };
+  }
+
+  function showError(title, detail) {
+    $('loading').hidden = true;
+    $('content').hidden = true;
+    $('error').hidden = false;
+    $('error-title').textContent = title;
+    $('error-detail').textContent = detail || '';
+  }
+
+  function notifyParent(msg) {
+    msg._from = 'trip-bundler';
+    if (window.parent !== window) window.parent.postMessage(msg, '*');
+    if (window.opener) window.opener.postMessage(msg, '*');
+  }
+
+  function formatDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso + 'T00:00:00');
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function stars(rating) {
+    if (!rating) return '';
+    const full = Math.round(rating);
+    return '<span class="stars">' + '★'.repeat(full) + '☆'.repeat(5 - full) + '</span>';
+  }
+
+  function money(n) {
+    return '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  }
+
+  function renderCard(bundle) {
+    const label = bundle.label;
+    const color = LABEL_COLOR[label] || 'blue';
+    const display = LABEL_DISPLAY[label] || label;
+    const hotel = bundle.items.hotel;
+    const car = bundle.items.car;
+    const acts = bundle.items.activities || [];
+    const isRec = label === 'recommended';
+
+    let html = '';
+    html += '<div class="bundle-card fade-in' + (isRec ? ' highlight' : '') + '" data-id="' + bundle.id + '">';
+    html += '<div class="bundle-badge ' + label + '">' + display + '</div>';
+    html += '<div class="bundle-body">';
+
+    // Hotel
+    html += '<div class="section">';
+    html += '<div class="section-label">Hotel &middot; ' + hotel.nights + ' nights</div>';
+    html += '<div class="hotel-name">' + hotel.name + '</div>';
+    html += '<div class="hotel-meta">' + stars(hotel.rating);
+    html += ' <span class="tier ' + (hotel.tier || 'mid') + '">' + (hotel.tier || '') + '</span></div>';
+    html += '<div class="price-line"><span>' + money(hotel.nightly) + '/night &times; ' + hotel.nights + '</span>';
+    html += '<span class="amount">' + money(hotel.subtotal) + '</span></div>';
+    html += '</div>';
+
+    // Car
+    if (car) {
+      html += '<div class="section">';
+      html += '<div class="section-label">Car rental &middot; ' + car.days + ' days</div>';
+      html += '<div class="item-name">' + car.name + '</div>';
+      html += '<div class="price-line"><span>' + money(car.daily) + '/day &times; ' + car.days + '</span>';
+      html += '<span class="amount">' + money(car.subtotal) + '</span></div>';
+      html += '</div>';
+    }
+
+    // Activities
+    if (acts.length) {
+      html += '<div class="section">';
+      html += '<div class="section-label">Activities</div>';
+      for (const a of acts) {
+        html += '<div class="activity-item"><span>' + a.name + '</span>';
+        html += '<span class="amount">' + money(a.price) + '</span></div>';
+      }
+      html += '</div>';
+    }
+
+    html += '</div>'; // bundle-body
+
+    // Footer
+    html += '<div class="bundle-footer">';
+    html += '<div class="total-line"><span class="total-label">Total</span>';
+    html += '<span class="total-price ' + color + '">' + money(bundle.total_price) + '</span></div>';
+    if (bundle.rationale) {
+      html += '<p class="rationale">"' + bundle.rationale + '"</p>';
+    }
+    html += '<button class="select-btn ' + label + '" onclick="window._selectBundle(\'' + bundle.id + '\')">';
+    html += 'Select this bundle</button>';
+    html += '</div>';
+
+    html += '</div>';
+    return html;
+  }
+
+  function render(data, body) {
+    const trip = data.trip;
+    const intent = data.intent;
+    const bundles = data.bundles;
+
+    let html = '';
+
+    // Trip header
+    html += '<div class="trip-header fade-in">';
+    html += '<h1>' + trip.destination + '</h1>';
+    const parts = [];
+    if (trip.depart_date && trip.return_date) {
+      parts.push(formatDate(trip.depart_date) + ' – ' + formatDate(trip.return_date));
+    }
+    parts.push(trip.party_size + ' traveler' + (trip.party_size !== 1 ? 's' : ''));
+    if (trip.nights) parts.push(trip.nights + ' night' + (trip.nights !== 1 ? 's' : ''));
+    html += '<p class="trip-meta">' + parts.join(' &middot; ') + '</p>';
+
+    if (intent && intent.type) {
+      const capIntent = intent.type.charAt(0).toUpperCase() + intent.type.slice(1);
+      html += '<span class="intent-badge">' + capIntent + ' trip';
+      if (intent.source === 'llm') html += ' (AI detected)';
+      else if (intent.source === 'user') html += ' (your choice)';
+      html += '</span>';
+    }
+    html += '</div>';
+
+    // Intent confirmation banner
+    if (data.needs_intent_confirmation && data.intent_question) {
+      const q = data.intent_question;
+      html += '<div class="intent-banner fade-in">';
+      html += '<p>' + q.question + '</p>';
+      html += '<div class="intent-chips">';
+      for (const opt of q.options) {
+        html += '<button class="intent-chip" data-value="' + opt.value + '">' + opt.label + '</button>';
+      }
+      html += '</div></div>';
+    }
+
+    // Bundle cards
+    html += '<div class="bundle-grid">';
+    for (const b of bundles) {
+      html += renderCard(b);
+    }
+    html += '</div>';
+
+    // Footer
+    const src = data.data_source || 'mock';
+    html += '<div class="page-footer fade-in">';
+    html += '<span>';
+    if (data.ai_enabled) html += 'AI-powered recommendations';
+    else html += 'Rule-based recommendations';
+    html += '</span>';
+    html += '<span class="source-badge ' + (src === 'mock' ? 'mock' : 'live') + '">';
+    html += src === 'mock' ? 'Sample data' : 'Live prices';
+    html += '</span>';
+    html += '</div>';
+
+    $('content').innerHTML = html;
+    $('loading').hidden = true;
+    $('content').hidden = false;
+
+    // Store data for selection
+    window._bundleData = data;
+    window._requestBody = body;
+
+    // Intent chip clicks
+    document.querySelectorAll('.intent-chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        const val = this.dataset.value;
+        body.intent_override = val;
+        fetchAndRender(body);
+      });
+    });
+  }
+
+  window._selectBundle = function (bundleId) {
+    const data = window._bundleData;
+    if (!data) return;
+    const bundle = data.bundles.find(function (b) { return b.id === bundleId; });
+    if (!bundle) return;
+
+    // Visual feedback
+    document.querySelectorAll('.bundle-card').forEach(function (card) {
+      card.classList.remove('selected');
+      const btn = card.querySelector('.select-btn');
+      if (btn) { btn.textContent = 'Select this bundle'; btn.classList.remove('selected-btn'); }
+    });
+    const card = document.querySelector('[data-id="' + bundleId + '"]');
+    if (card) {
+      card.classList.add('selected');
+      const btn = card.querySelector('.select-btn');
+      if (btn) { btn.textContent = 'Selected'; btn.classList.add('selected-btn'); }
+    }
+
+    notifyParent({
+      type: 'bundle-selected',
+      bundle: bundle,
+      trip: data.trip,
+      intent: data.intent,
+    });
+  };
+
+  async function fetchAndRender(body) {
+    $('loading').hidden = false;
+    $('content').hidden = true;
+    $('error').hidden = true;
+
+    try {
+      const base = window.location.origin;
+      const resp = await fetch(base + '/api/bundles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) throw new Error('API returned ' + resp.status);
+      const data = await resp.json();
+      if (!data.bundles || !data.bundles.length) {
+        showError('No bundles found', 'We couldn\'t find any matching bundles for this trip.');
+        return;
+      }
+      render(data, body);
+      notifyParent({ type: 'loaded', bundleCount: data.bundles.length });
+    } catch (err) {
+      showError('Failed to load bundles', err.message || 'Please try again.');
+      notifyParent({ type: 'error', message: err.message });
+    }
+  }
+
+  // Boot
+  document.addEventListener('DOMContentLoaded', function () {
+    const body = readParams();
+    if (!body) {
+      showError(
+        'Missing trip details',
+        'This page requires query parameters: ?destination=CityName&depart_date=YYYY-MM-DD&return_date=YYYY-MM-DD&adults=N'
+      );
+      $('loading').hidden = true;
+      return;
+    }
+    fetchAndRender(body);
+  });
+
+  // Listen for messages from parent (e.g. close, re-fetch)
+  window.addEventListener('message', function (e) {
+    if (e.data && e.data.type === 'update-params') {
+      const body = e.data.params;
+      if (body && body.destination) fetchAndRender(body);
+    }
+  });
+})();
+</script>
+</body>
+</html>

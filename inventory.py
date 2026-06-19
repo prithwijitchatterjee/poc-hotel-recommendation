@@ -2,19 +2,18 @@
 Inventory provider for the trip-bundling agent.
 
 HYBRID SOURCING
-  - Amadeus Self-Service is the "truth" layer: which hotels exist, their
-    metadata (amenities, rating, geo), and their live prices.
-  - When no Amadeus credentials are present, we fall back to mock data so the
+  - MakCorps Hotel API is the "truth" layer: which hotels exist, their
+    metadata (name, rating, geo), and their live prices from multiple vendors.
+  - When no MakCorps API key is present, we fall back to mock data so the
     POC still runs end-to-end with zero setup.
 
-Amadeus flow (two calls, as the docs require):
-  1. Hotel List   GET /v1/reference-data/locations/hotels/by-city   -> hotelIds + metadata
-  2. Hotel Search GET /v3/shopping/hotel-offers                     -> live prices for those ids
-Auth is OAuth2 client-credentials against /v1/security/oauth2/token.
+MakCorps flow:
+  Strategy A (paid plans): /mapping (city name -> cityId) then /city (bulk hotel prices)
+  Strategy B (free plan fallback): /mapping (city name -> hotel IDs) then /hotel per hotel
 
-Set these to go live (test env is free, self-serve):
-  AMADEUS_CLIENT_ID, AMADEUS_CLIENT_SECRET
-  AMADEUS_BASE_URL   (optional; defaults to the test host)
+Auth is via query parameter: api_key=YOUR_KEY
+
+Set MAKCORPS_API_KEY to go live.
 
 The return shape is identical in both modes, so nothing downstream changes:
   {"hotels": [ {id,name,tier,nightly,rating,tags,...}, ... ],
@@ -29,132 +28,284 @@ from typing import Any
 
 import requests
 
-AMADEUS_BASE_URL = os.environ.get("AMADEUS_BASE_URL", "https://test.api.amadeus.com")
-
-# Amadeus amenity enum (subset) -> the tag vocabulary the scorer speaks.
-_AMENITY_TAG = {
-    "SWIMMING_POOL": "pool", "POOL": "pool",
-    "SPA": "spa",
-    "RESTAURANT": "dining",
-    "BUSINESS_CENTER": "business", "MEETING_ROOMS": "business",
-    "PARKING": "parking",
-    "BEACH": "beachfront",
-    "KIDS_WELCOME": "family", "BABY-SITTING": "family", "KIDS_CLUB": "family",
-    "WIFI": "wifi", "WI-FI_IN_ROOM": "wifi",
-    "FITNESS_CENTER": "fitness",
-}
+MAKCORPS_BASE_URL = "https://api.makcorps.com"
 
 
 # --------------------------------------------------------------------------
-# Amadeus client
+# MakCorps client
 # --------------------------------------------------------------------------
 
-def _amadeus_creds() -> tuple[str, str] | None:
-    cid = os.environ.get("AMADEUS_CLIENT_ID")
-    secret = os.environ.get("AMADEUS_CLIENT_SECRET")
-    return (cid, secret) if cid and secret else None
+def _makcorps_key() -> str | None:
+    return os.environ.get("MAKCORPS_API_KEY") or None
 
 
-def _amadeus_token(cid: str, secret: str) -> str | None:
+def _makcorps_mapping(api_key: str, city_name: str) -> dict:
+    """Call the mapping endpoint. Returns {"city_id": str|None, "hotel_ids": [(id, name), ...]}."""
+    result: dict = {"city_id": None, "hotel_ids": []}
     try:
-        r = requests.post(
-            f"{AMADEUS_BASE_URL}/v1/security/oauth2/token",
-            data={"grant_type": "client_credentials",
-                  "client_id": cid, "client_secret": secret},
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=10,
+        r = requests.get(
+            f"{MAKCORPS_BASE_URL}/mapping",
+            params={"api_key": api_key, "name": city_name},
+            timeout=15,
         )
         r.raise_for_status()
-        return r.json().get("access_token")
+        data = r.json()
+        if not isinstance(data, list):
+            return result
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "GEO" and result["city_id"] is None:
+                result["city_id"] = str(item.get("document_id"))
+            elif item.get("type") == "HOTEL":
+                result["hotel_ids"].append(
+                    (str(item.get("document_id")), item.get("name", "Hotel"))
+                )
     except Exception:
-        return None
+        pass
+    return result
 
 
-def _tier_from(rating: int | None, price: float | None) -> str:
-    if rating and rating >= 5:
+def _tier_from(rating: float | None, price: float | None) -> str:
+    if rating and rating >= 4.5:
         return "premium"
     if price is not None:
         if price >= 250:
             return "premium"
         if price <= 110:
             return "budget"
-    if rating and rating <= 2:
+    if rating and rating <= 2.5:
         return "budget"
     return "mid"
 
 
-def _amadeus_inventory(token: str, city_code: str, ctx: dict[str, Any]) -> dict[str, list[dict]] | None:
-    """by-city (metadata) -> hotel-offers (prices), joined into our shape."""
-    headers = {"Authorization": f"Bearer {token}"}
-    try:
-        # 1) Hotel List by city -> hotelIds + metadata
-        lst = requests.get(
-            f"{AMADEUS_BASE_URL}/v1/reference-data/locations/hotels/by-city",
-            params={"cityCode": city_code, "radius": 20, "radiusUnit": "KM",
-                    "hotelSource": "ALL"},
-            headers=headers, timeout=15,
-        )
-        lst.raise_for_status()
-        listed = lst.json().get("data", [])
-        if not listed:
-            return None
-
-        meta: dict[str, dict] = {}
-        for h in listed[:40]:  # cap: keeps the offers call sane for a POC
-            hid = h.get("hotelId")
-            if not hid:
-                continue
-            amen = h.get("amenities", []) or []
-            tags = sorted({_AMENITY_TAG[a] for a in amen if a in _AMENITY_TAG})
-            meta[hid] = {
-                "id": hid,
-                "name": (h.get("name") or "Hotel").title(),
-                "rating": int(h["rating"]) if str(h.get("rating", "")).isdigit() else None,
-                "tags": tags,
-                "geoCode": h.get("geoCode"),
-            }
-
-        # 2) Hotel Search v3 -> live prices for those ids
-        check_in = ctx.get("depart_date") or (dt.date.today() + dt.timedelta(days=30)).isoformat()
-        check_out = ctx.get("return_date") or (dt.date.today() + dt.timedelta(days=33)).isoformat()
-        adults = max(1, int(ctx.get("adults", 1)))
-
-        ids = list(meta.keys())
-        hotels: list[dict] = []
-        # Amadeus accepts a batch of hotelIds; chunk to stay within URL limits.
-        for i in range(0, len(ids), 20):
-            chunk = ids[i:i + 20]
-            off = requests.get(
-                f"{AMADEUS_BASE_URL}/v3/shopping/hotel-offers",
-                params={"hotelIds": ",".join(chunk), "adults": adults,
-                        "checkInDate": check_in, "checkOutDate": check_out,
-                        "roomQuantity": 1, "bestRateOnly": "true"},
-                headers=headers, timeout=20,
-            )
-            if off.status_code != 200:
-                continue
-            for entry in off.json().get("data", []):
-                hid = entry.get("hotel", {}).get("hotelId")
-                offers = entry.get("offers", [])
-                if not hid or hid not in meta or not offers:
-                    continue
-                price = offers[0].get("price", {})
-                total = float(price.get("total", 0) or 0)
-                nights = ctx.get("nights") or 3
-                nightly = round(total / nights) if nights else round(total)
-                m = meta[hid]
-                hotels.append({
-                    **m,
-                    "nightly": nightly,
-                    "tier": _tier_from(m.get("rating"), nightly),
-                    "offer_id": offers[0].get("id"),  # needed to book later
-                    "currency": price.get("currency", "USD"),
-                })
-
-        return {"hotels": hotels, "cars": _mock_cars(city_code),
-                "activities": _mock_activities(city_code)} if hotels else None
-    except Exception:
+def _clean_price(raw) -> float | None:
+    """Parse a price string like '$439' or '1,200' into a float."""
+    if not raw or str(raw).strip() in ("", "N/A"):
         return None
+    try:
+        cleaned = str(raw).replace(",", "").replace("$", "").replace("€", "").replace("£", "").strip()
+        val = float(cleaned)
+        return val if val > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _extract_nightly_city(hotel_data: dict, nights: int) -> float | None:
+    """Extract lowest nightly price from /city endpoint vendor fields (price1..priceN)."""
+    prices = []
+    for i in range(1, 20):
+        p = _clean_price(hotel_data.get(f"price{i}"))
+        if p:
+            prices.append(p)
+    if not prices:
+        return None
+    # /city returns total price for the stay
+    return round(min(prices) / max(nights, 1))
+
+
+def _extract_nightly_hotel(comparison: list, nights: int) -> float | None:
+    """Extract lowest nightly price from /hotel endpoint comparison array.
+
+    Structure: comparison is [[{vendor1,price1,...}, {vendor2,price2,...}, ...]]
+    Each vendor dict has keys like priceN where N matches the vendor number.
+    The priceN value is the nightly rate (e.g. "$439").
+    """
+    prices = []
+    for group in comparison:
+        if isinstance(group, list):
+            for vendor in group:
+                if not isinstance(vendor, dict):
+                    continue
+                for key, val in vendor.items():
+                    if key.lower().startswith("price"):
+                        p = _clean_price(val)
+                        if p:
+                            prices.append(p)
+        elif isinstance(group, dict):
+            for key, val in group.items():
+                if key.lower().startswith("price"):
+                    p = _clean_price(val)
+                    if p:
+                        prices.append(p)
+    if not prices:
+        return None
+    # /hotel endpoint returns nightly prices directly
+    return round(min(prices))
+
+
+def _parse_rating(hotel_data: dict) -> float | None:
+    """Extract numeric rating from MakCorps response."""
+    raw = hotel_data.get("reviews") or hotel_data.get("rating")
+    if raw is None:
+        return None
+    try:
+        val = float(str(raw).split("/")[0].strip())
+        return val
+    except (ValueError, TypeError):
+        return None
+
+
+def _guess_tags(name: str, rating: float | None, nightly: float | None) -> list[str]:
+    """Infer tags from hotel name and attributes (MakCorps doesn't provide amenities)."""
+    tags = []
+    name_lower = (name or "").lower()
+    if any(w in name_lower for w in ("resort", "beach", "bay", "ocean", "sea", "coast")):
+        tags.append("beachfront")
+    if any(w in name_lower for w in ("spa", "wellness")):
+        tags.append("spa")
+    if any(w in name_lower for w in ("family", "kid", "child")):
+        tags.append("family")
+    if any(w in name_lower for w in ("boutique", "old town", "downtown", "city", "central", "metro")):
+        tags.append("central")
+    if any(w in name_lower for w in ("business", "conference", "executive")):
+        tags.append("business")
+    if any(w in name_lower for w in ("suite", "luxury", "grand", "palace", "ritz", "premium")):
+        tags.append("luxury")
+    if any(w in name_lower for w in ("nature", "lodge", "mountain", "trail", "camp")):
+        tags.append("nature")
+    if any(w in name_lower for w in ("adventure", "explore")):
+        tags.append("adventure")
+    if any(w in name_lower for w in ("romantic", "couples")):
+        tags.append("romantic")
+    if any(w in name_lower for w in ("scenic", "view", "panoram")):
+        tags.append("scenic")
+    if any(w in name_lower for w in ("pool", "swim")):
+        tags.append("pool")
+    if any(w in name_lower for w in ("dining", "restaurant", "gastro", "culinary")):
+        tags.append("dining")
+    if any(w in name_lower for w in ("hostel", "backpack", "budget", "inn", "motel")):
+        tags.append("budget")
+    if rating and rating >= 4.0 and not tags:
+        tags.append("central")
+    if nightly and nightly <= 110:
+        tags.append("budget")
+    return sorted(set(tags))
+
+
+def _makcorps_inventory(api_key: str, city_name: str, ctx: dict[str, Any]) -> dict[str, list[dict]] | None:
+    """Fetch hotel inventory from MakCorps API.
+
+    Strategy A: /mapping -> city_id -> /city (bulk, one credit, needs paid plan)
+    Strategy B: /mapping -> hotel_ids -> /hotel per hotel (works on free plan,
+                costs one credit per hotel, capped at _MAX_HOTEL_LOOKUPS)
+    """
+    mapping = _makcorps_mapping(api_key, city_name)
+    if not mapping["city_id"] and not mapping["hotel_ids"]:
+        return None
+
+    check_in = ctx.get("depart_date") or (dt.date.today() + dt.timedelta(days=30)).isoformat()
+    check_out = ctx.get("return_date") or (dt.date.today() + dt.timedelta(days=33)).isoformat()
+    adults = max(1, int(ctx.get("adults", 1)))
+    nights = ctx.get("nights") or 3
+
+    hotels: list[dict] = []
+
+    # --- Strategy A: /city endpoint (bulk) -----------------------------------
+    if mapping["city_id"]:
+        hotels = _try_city_endpoint(api_key, mapping["city_id"], check_in,
+                                    check_out, adults, nights)
+
+    # --- Strategy B: /hotel per hotel (fallback) -----------------------------
+    if not hotels and mapping["hotel_ids"]:
+        hotels = _try_hotel_endpoint(api_key, mapping["hotel_ids"], check_in,
+                                     check_out, adults, nights)
+
+    if not hotels:
+        return None
+
+    return {
+        "hotels": hotels,
+        "cars": _mock_cars(city_name),
+        "activities": _mock_activities(city_name),
+    }
+
+
+# Cap individual /hotel lookups to conserve API credits on the free plan.
+_MAX_HOTEL_LOOKUPS = int(os.environ.get("MAKCORPS_MAX_LOOKUPS", "8"))
+
+
+def _try_city_endpoint(api_key: str, city_id: str, check_in: str,
+                        check_out: str, adults: int, nights: int) -> list[dict]:
+    """Strategy A: one /city call returns many hotels."""
+    try:
+        r = requests.get(
+            f"{MAKCORPS_BASE_URL}/city",
+            params={
+                "api_key": api_key, "cityid": city_id, "pagination": "0",
+                "cur": "USD", "rooms": "1", "adults": str(adults),
+                "checkin": check_in, "checkout": check_out,
+            },
+            timeout=20,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+    except Exception:
+        return []
+
+    raw = data if isinstance(data, list) else data.get("data", data.get("hotels", []))
+    if not isinstance(raw, list):
+        return []
+
+    hotels: list[dict] = []
+    for i, h in enumerate(raw[:40]):
+        if not isinstance(h, dict):
+            continue
+        name = (h.get("name") or "").strip()
+        if not name:
+            continue
+        nightly = _extract_nightly_city(h, nights)
+        if nightly is None:
+            continue
+        rating = _parse_rating(h)
+        hotels.append({
+            "id": f"mk_{i}", "name": name, "nightly": nightly,
+            "rating": rating, "tier": _tier_from(rating, nightly),
+            "tags": _guess_tags(name, rating, nightly), "currency": "USD",
+        })
+    return hotels
+
+
+def _try_hotel_endpoint(api_key: str, hotel_ids: list[tuple[str, str]],
+                         check_in: str, check_out: str, adults: int,
+                         nights: int) -> list[dict]:
+    """Strategy B: one /hotel call per hotel (free-plan compatible)."""
+    hotels: list[dict] = []
+    for idx, (hid, raw_name) in enumerate(hotel_ids[:_MAX_HOTEL_LOOKUPS]):
+        try:
+            r = requests.get(
+                f"{MAKCORPS_BASE_URL}/hotel",
+                params={
+                    "api_key": api_key, "hotelid": hid, "rooms": "1",
+                    "adults": str(adults), "cur": "USD",
+                    "checkin": check_in, "checkout": check_out,
+                },
+                timeout=20,
+            )
+            if r.status_code != 200:
+                continue
+            data = r.json()
+        except Exception:
+            continue
+
+        comparison = data.get("comparison", [])
+        if not comparison:
+            continue
+
+        nightly = _extract_nightly_hotel(comparison, nights)
+        if nightly is None:
+            continue
+
+        # Clean up the name (mapping gives "Hotel Name, City, State, Country")
+        name = raw_name.split(",")[0].strip()
+        rating = _parse_rating(data)
+        hotels.append({
+            "id": f"mk_{idx}", "name": name, "nightly": nightly,
+            "rating": rating, "tier": _tier_from(rating, nightly),
+            "tags": _guess_tags(name, rating, nightly), "currency": "USD",
+        })
+    return hotels
 
 
 # --------------------------------------------------------------------------
@@ -220,18 +371,15 @@ def _mock_inventory(destination: str) -> dict[str, list[dict]]:
 
 def fetch_inventory(destination: str, context: dict[str, Any]) -> dict[str, list[dict]]:
     """
-    Return candidate inventory. Uses Amadeus when credentials + a city code are
-    available; otherwise returns mock data. The agent calls only this.
+    Return candidate inventory. Uses MakCorps when API key is available;
+    otherwise returns mock data. The agent calls only this.
     """
-    creds = _amadeus_creds()
-    city_code = (context or {}).get("destination_code")
-    if creds and city_code:
-        token = _amadeus_token(*creds)
-        if token:
-            live = _amadeus_inventory(token, city_code.upper(), context)
-            if live:
-                live["_source"] = "amadeus"
-                return live
+    api_key = _makcorps_key()
+    if api_key:
+        live = _makcorps_inventory(api_key, destination, context)
+        if live:
+            live["_source"] = "makcorps"
+            return live
     mock = _mock_inventory(destination)
     mock["_source"] = "mock"
     return mock

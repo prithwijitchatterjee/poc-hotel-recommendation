@@ -1,12 +1,12 @@
-# Trip Bundling Agent — Hybrid (Amadeus + LLM)
+# Trip Bundling Agent — Hybrid (MakCorps + LLM)
 
 A backend agent your website UI calls with one request. It infers trip intent,
-pulls real hotel inventory + prices from Amadeus, reranks with an LLM, assembles
+pulls real hotel inventory + prices from MakCorps, reranks with an LLM, assembles
 bundles, and writes a rationale — returning JSON your frontend renders.
 
 ```
 flight booked → context → infer intent (AI, confidence-gated)
-→ Amadeus by-city → Amadeus hotel-offers (prices)
+→ MakCorps mapping → MakCorps city search (prices)
 → coarse score → LLM rerank top N (AI) → bundles → rationale (AI) → JSON
 ```
 
@@ -38,9 +38,9 @@ Docs: http://localhost:8000/docs · Health: http://localhost:8000/health
 }
 ```
 
-`destination_code` is the IATA **city** code — required for the live Amadeus
-path (mock ignores it). `intent_override` is normally null; see the confidence
-flow below.
+`destination` is used to look up hotels via MakCorps (city name mapped to city ID
+automatically). `destination_code` is retained for compatibility but not used by
+MakCorps. `intent_override` is normally null; see the confidence flow below.
 
 Response adds these fields to each bundle set:
 
@@ -76,7 +76,7 @@ Threshold is `INTENT_CONFIDENCE_THRESHOLD` (default 0.65).
 | Intent inference | yes | heuristic rules |
 | Rerank top N hotels | yes | coarse tag score order |
 | Bundle rationale | yes | template sentence |
-| Prices / IDs / availability | **never** | — (always Amadeus or mock) |
+| Prices / IDs / availability | **never** | — (always MakCorps or mock) |
 
 The reranker is constrained to return a permutation of the IDs it was given and
 is capped at `RERANK_TOP_N` (default 8); anything it omits or invents is
@@ -84,27 +84,19 @@ ignored, so it can reorder but never corrupt inventory.
 
 ## Turn on the real thing
 
-**Amadeus (self-serve test keys, free):** create an app in the Amadeus
-Self-Service Workspace, then:
+**MakCorps (get an API key at makcorps.com):**
 
 ```bash
-export AMADEUS_CLIENT_ID=...
-export AMADEUS_CLIENT_SECRET=...
-# defaults to the test host; set to production when ready:
-# export AMADEUS_BASE_URL=https://api.amadeus.com
+export MAKCORPS_API_KEY=...
 ```
 
-With keys + a `destination_code`, `fetch_inventory()` does OAuth2 →
-`by-city` (metadata, amenities→tags) → `hotel-offers` (live prices), and
-`data_source` returns `"amadeus"`. Cars and activities stay mock for now (swap
+With a key, `fetch_inventory()` resolves the destination city name via the
+`/mapping` endpoint, then fetches live hotel prices via `/city`. The
+`data_source` returns `"makcorps"`. Cars and activities stay mock for now (swap
 later via the same file).
 
 **LLM:** `export ANTHROPIC_API_KEY=...` (optional `BUNDLING_MODEL`). Intent,
 rerank, and rationale switch from fallbacks to Claude; `ai_enabled` becomes true.
-
-**Swapping to United's EPS endpoint later:** replace the body of
-`_amadeus_inventory()` (or add a sibling) in `inventory.py` and return the same
-shape. The agent doesn't change.
 
 ## Decision logging → future ranking model
 
@@ -117,7 +109,7 @@ right tool (it works zero-shot); the log is what lets you graduate later.
 ## Before production
 
 - Set `ALLOWED_ORIGINS` to your real domain(s), not `*`.
-- Cache Amadeus `by-city` metadata (it changes slowly); only `hotel-offers` needs to be live.
+- Cache MakCorps mapping results (city IDs change slowly); only hotel prices need to be live.
 - `estimated_commission` is an estimate; reconcile against real payouts.
 - Move the decision log from a local file to your event pipeline / warehouse.
 
@@ -127,5 +119,26 @@ right tool (it works zero-shot); the log is what lets you graduate later.
 |------|------|
 | `app.py` | FastAPI endpoint + CORS |
 | `agent.py` | Intent + confidence branch, coarse score, LLM rerank, bundles, rationale, logging |
-| `inventory.py` | Amadeus (by-city → hotel-offers) with automatic mock fallback |
+| `inventory.py` | MakCorps (mapping → city search) with automatic mock fallback |
 | `requirements.txt` | Dependencies |
+
+## Deploy to Vercel (phone-friendly, from the browser)
+
+This repo is deploy-ready. `vercel.json` makes `app.py` a single serverless
+function; FastAPI's `app` instance is the entrypoint.
+
+1. Upload these files to a GitHub repo (GitHub web: **Add file → Upload files**).
+2. On vercel.com, **New Project → Import** that repo. Vercel detects Python.
+3. In **Settings → Environment Variables**, add the keys from `.env.example`
+   (at least `ANTHROPIC_API_KEY` and `MAKCORPS_API_KEY` for the live path;
+   omit them to run on mock). Set `ALLOWED_ORIGINS` to your site.
+4. **Deploy.** You get a live `https://<project>.vercel.app/api/bundles` URL.
+   Every push to main redeploys automatically.
+
+Serverless note: `/tmp` is ephemeral, so set `DECISION_LOG=` (empty) on Vercel
+to disable the local log cleanly — API responses are unaffected. Point it at a
+database/external store when you want to keep the ranking-decision history.
+
+Cold starts can add a second or two on the first hit after idle; if you need
+consistently low latency for a pure backend, Render or Railway are alternatives
+(same files, add the start command `uvicorn app:app --host 0.0.0.0 --port $PORT`).

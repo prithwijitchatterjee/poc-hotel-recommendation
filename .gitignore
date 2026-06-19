@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets — never commit real keys
+.env
+.env.*
+!.env.example
+
+# Decision log (request data; keep out of version control)
+bundling_decisions.jsonl
+*.log
+
+# Vercel / OS
+.vercel
+.DS_Store
